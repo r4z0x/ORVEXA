@@ -1,5 +1,6 @@
 """Native desktop views. UI stays responsive while network inference runs."""
 import html
+import json
 import os
 import sqlite3
 import threading
@@ -7,22 +8,33 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from PySide6.QtCore import Qt, Signal, QObject, QTimer
-from PySide6.QtGui import QFont, QFontDatabase
-from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+from PySide6.QtGui import QFont, QFontDatabase, QShortcut, QKeySequence
+from PySide6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QBoxLayout, QStackedWidget, QTextEdit, QSizePolicy,
     QFrame, QScrollArea, QButtonGroup, QDialog, QMessageBox, QLineEdit, QComboBox,
     QFileDialog, QTextBrowser, QTableWidget, QTableWidgetItem, QHeaderView,
     QAbstractItemView, QDoubleSpinBox, QApplication, QPushButton)
 from .ai import AIClient, AIConfig
 from .domain import Metrics, sample_plan, safety_analysis, sleep_label
 from .storage import Repository
-from .widgets import ASSETS, Card, Hero, MetricCard, HealthChart, label, button, row, make_icon
-from .theme import STYLE
+from .widgets import ASSETS, Card, Hero, MetricCard, HealthChart, label, button, row, make_icon, DoubleSpinBox
+from .theme import STYLE,COLORS,TEXT,MUTED,ACCENT,WARN
 from .dialogs import MetricsDialog, WorkoutDialog
 from .reports import save_report
 
 VIEWS={'overview':('Mission Overview','grid'),'health':('Health Metrics','pulse'),
        'assistant':('AI Assistant','spark'),'training':('Workouts','dumbbell'),
        'reports':('Reports','file'),'settings':('Settings','gear')}
+
+class Composer(QTextEdit):
+    submitted=Signal()
+    def __init__(self):
+        super().__init__();self.setAcceptRichText(False);self.setFixedHeight(62)
+    def text(self):return self.toPlainText()
+    def setText(self,text):self.setPlainText(text)
+    def keyPressEvent(self,event):
+        if event.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter) and not event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            self.submitted.emit();event.accept();return
+        super().keyPressEvent(event)
 
 class JobSignals(QObject):
     finished=Signal(object)
@@ -36,12 +48,12 @@ class MainWindow(QMainWindow):
         if not self._font_ready and font_file.exists():
             QFontDatabase.addApplicationFont(str(font_file))
             MainWindow._font_ready=True
-        QApplication.instance().setFont(QFont('Golos Text',10))
+        QApplication.instance().setFont(QFont('Segoe UI',10))
         QApplication.instance().setStyleSheet(STYLE)
         self.setWindowTitle('ORVEXA — Crew Health System')
         self.setWindowIcon(make_icon('spark','#54d8f4',64))
-        self.resize(1390,940)
-        self.setMinimumSize(1060,730)
+        self.resize(1440,900)
+        self.setMinimumSize(900,650)
         self.repo=repository or Repository()
         self.measurements=self.repo.measurements(limit=self.PAGE_SIZE)
         self.current_id=self.measurements[-1]['id'] if self.measurements else None
@@ -64,6 +76,9 @@ class MainWindow(QMainWindow):
         self.settings_draft=None
         self.chart_cache={}
         self.report_offset=0
+        self.report_kind="measurements"
+        self.settings_section=0
+        self.ai_state=""
         self.chart_widget=None
         self.ai_widget=None
         self._page_initialized=False
@@ -83,20 +98,24 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         sidebar=QFrame()
         sidebar.setObjectName('Sidebar')
-        sidebar.setFixedWidth(215)
+        self.sidebar=sidebar
+        sidebar.setFixedWidth(220)
         side=QVBoxLayout(sidebar)
         side.setContentsMargins(16,28,16,20)
         side.setSpacing(8)
-        brand=label('ORVEXA',29,'#e9f6ff')
-        brand.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        brand.setStyleSheet(brand.styleSheet()+'letter-spacing:3px;')
-        side.addWidget(brand)
-        descriptor=label('CREW HEALTH SYSTEM',8,'#57778e')
-        descriptor.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        side.addWidget(descriptor)
-        side.addSpacing(31)
-        side.addWidget(label('MISSION CONTROL',8,'#536f88'))
-        side.addSpacing(8)
+        mark=label('')
+        mark.setPixmap(make_icon('spark','#59c9cf',34).pixmap(34,34))
+        brand_text=QVBoxLayout()
+        brand_text.setSpacing(2)
+        self.brand_name=label('ORVEXA',23,TEXT,True)
+        self.brand_descriptor=label('Crew health',12,MUTED)
+        brand_text.addWidget(self.brand_name)
+        brand_text.addWidget(self.brand_descriptor)
+        side.addLayout(row(mark,brand_text,None,spacing=9))
+        side.addSpacing(28)
+        self.nav_caption=label('Mission control',12,MUTED,True)
+        side.addWidget(self.nav_caption)
+        side.addSpacing(6)
         self.nav={}
         group=QButtonGroup(self)
         group.setExclusive(True)
@@ -111,15 +130,12 @@ class MainWindow(QMainWindow):
             self.nav[key]=nav
             side.addWidget(nav)
         side.addSpacing(25)
-        mission=Card(padding=16)
+        mission=Card(padding=14)
         self.mission_card=mission
-        mission.box.setSpacing(8)
-        mission.box.addWidget(label('ORBITAL MISSION',8,'#65c9df'))
-        mission.box.addWidget(label('Your home is orbit.',13,'#d8e9f7'))
-        mission.box.addWidget(label('Your strength is your health.',10,'#829db7'))
-        mission.box.addSpacing(7)
-        mission.box.addWidget(label('━━━━━━━━━━━━━━',12,'#49cde9'))
-        mission.box.addWidget(label('ISS-84 · Sample Expedition',8,'#637f99'))
+        mission.box.setSpacing(7)
+        mission.box.addWidget(label('DATA SOURCE',11,'#75c6cb',True))
+        mission.box.addWidget(label('Manual entry',15,'#eaf3ff',True))
+        mission.box.addWidget(label('Saved locally. No live sensors connected.',12,'#9caec1',wrap=True))
         side.addWidget(mission)
         side.addStretch()
         settings=button('  Settings',lambda:self.show_view('settings'),icon='gear')
@@ -129,10 +145,20 @@ class MainWindow(QMainWindow):
         self.nav['settings']=settings
         side.addWidget(settings)
         help_button=button('  Help',self.show_help,icon='help',secondary=True)
+        self.help_button=help_button
+        self.nav_text={key:nav.text() for key,nav in self.nav.items()}
+        for key,nav in self.nav.items():
+            nav.setAccessibleName(VIEWS[key][0])
+            nav.setToolTip(VIEWS[key][0])
+        help_button.setAccessibleName('Help')
+        self.global_entry=button('Enter Data',self.edit_metrics,icon='plus',secondary=True)
+        self.global_entry.setAccessibleName('Enter Data')
+        self.global_entry.setToolTip('Enter Data')
+        side.addWidget(self.global_entry)
         side.addWidget(help_button)
         side.addSpacing(14)
         self.profile_name=label(self.name,11,'#bfd5e7')
-        self.profile_role=label(self.role+' · Crew 04',9,'#637f99')
+        self.profile_role=label(self.role,11,'#9caec1',wrap=True)
         side.addWidget(self.profile_name)
         side.addWidget(self.profile_role)
         shell.addWidget(sidebar)
@@ -140,15 +166,16 @@ class MainWindow(QMainWindow):
         right.setSpacing(0)
         top=QFrame()
         top.setObjectName('Topbar')
-        top.setFixedHeight(68)
+        top.setFixedHeight(38)
         top_box=QHBoxLayout(top)
-        top_box.setContentsMargins(29,0,29,0)
+        top_box.setContentsMargins(24,0,24,0)
         self.breadcrumb=label('',10,'#89a4bb')
         top_box.addWidget(self.breadcrumb)
         top_box.addStretch()
-        top_box.addWidget(label('●  DESKTOP APPLICATION',8,'#6cc5ad'))
-        top_box.addSpacing(25)
-        top_box.addWidget(label(datetime.now().strftime('%Y-%m-%d'),10,'#718aa2'))
+        self.source_badge=label('',12,'#82cbd0',True)
+        top_box.addWidget(self.source_badge)
+        top_box.addSpacing(15)
+        top_box.addWidget(label(datetime.now().strftime('%d %b %Y'),12,'#9caec1'))
         right.addWidget(top)
         self.scroll=QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -158,12 +185,61 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage('ORVEXA · Data is stored on this computer')
         self.cancel_button=button('Cancel Request',self.cancel_job,secondary=True)
         self.cancel_button.hide()
+        self.shortcuts=[]
+        for index,key in enumerate(VIEWS,1):
+            shortcut=QShortcut(QKeySequence(f'Ctrl+{index}'),self)
+            shortcut.activated.connect(lambda key=key:self.show_view(key))
+            self.shortcuts.append(shortcut)
+        for sequence,action in [('Ctrl+M',self.edit_metrics),('Ctrl+E',self.export_report)]:
+            shortcut=QShortcut(QKeySequence(sequence),self)
+            shortcut.activated.connect(action)
+            self.shortcuts.append(shortcut)
         self.statusBar().addPermanentWidget(self.cancel_button)
 
     def resizeEvent(self,event):
-        if hasattr(self,'mission_card'):
-            self.mission_card.setVisible(self.height()>=860)
+        if hasattr(self,'sidebar'):self.apply_responsive()
         super().resizeEvent(event)
+
+    def apply_responsive(self):
+        narrow=self.width()<1050
+        self.sidebar.setFixedWidth(68 if narrow else 184 if self.width()<1280 else 220)
+        for widget in (self.brand_name,self.brand_descriptor,self.nav_caption,self.profile_name,self.profile_role):widget.setVisible(not narrow)
+        self.mission_card.setVisible(not narrow and self.height()>=860 and self.width()>=1280)
+        for key,nav in self.nav.items():nav.setText('' if narrow else self.nav_text[key])
+        self.help_button.setText('' if narrow else '  Help')
+        self.global_entry.setText('' if narrow else 'Enter Data')
+        if hasattr(self,'box'):
+            self.box.setContentsMargins(*(28,24,28,24) if self.width()>=1280 else (20,18,20,20))
+        for layout in getattr(self,'adaptive',[]):
+            layout.setDirection(QBoxLayout.Direction.TopToBottom if self.width()<1280 else QBoxLayout.Direction.LeftToRight)
+        self.reflow_metrics()
+
+    def columns(self,left,right,ratio=(7,3)):
+        layout=QBoxLayout(QBoxLayout.Direction.LeftToRight if self.width()>=1280 else QBoxLayout.Direction.TopToBottom)
+        layout.setSpacing(20)
+        layout.addWidget(left,ratio[0]);layout.addWidget(right,ratio[1]);self.adaptive.append(layout)
+        return layout
+
+    def reflow_metrics(self):
+        grid=getattr(self,'metric_grid',None)
+        if grid is None:
+            return
+        columns=2 if self.width()<1180 else 4
+        if columns==getattr(self,'metric_columns',None):
+            return
+        for card in self.metric_widgets:
+            grid.removeWidget(card)
+        for col in range(4):
+            grid.setColumnStretch(col,1 if col<columns else 0)
+        for i,card in enumerate(self.metric_widgets):
+            grid.addWidget(card,i//columns,i%columns)
+        self.metric_columns=columns
+
+    def measurement_source(self):
+        if not self.measurements or self.current_id is None:
+            return 'No saved measurements | Add your first reading'
+        at=datetime.fromisoformat(self.measurements[-1]['at']).astimezone()
+        return 'Last saved: '+at.strftime('%d %b %Y, %H:%M')
 
     def capture_settings(self):
         if self._page_initialized and self.view=='settings':
@@ -175,52 +251,64 @@ class MainWindow(QMainWindow):
         old_scroll=self.scroll.verticalScrollBar().value() if preserve_scroll else 0
         self.capture_settings()
         self.view=key
+        self.metric_grid=None
+        self.metric_columns=None
+        self.metric_widgets=[]
+        self.source_badge.setText("NO SAVED MEASUREMENTS" if self.current_id is None else "SAVED MEASUREMENTS")
         self.chart_widget=None
         self.ai_widget=None
-        self.breadcrumb.setText('Crew  /  '+VIEWS[key][0])
+        self.analysis_status_label=None
+        self.breadcrumb.setText('ORVEXA  /  Local workspace')
         self.nav[key].setChecked(True)
+        if any(nav.hasFocus() for name,nav in self.nav.items() if name!=key):
+            self.nav[key].setFocus(Qt.FocusReason.OtherFocusReason)
         content=QWidget()
         content.setObjectName('Content')
         self.box=QVBoxLayout(content)
-        self.box.setContentsMargins(28,24,28,24)
-        self.box.setSpacing(19)
+        self.box.setContentsMargins(*(28,24,28,24) if self.width()>=1280 else (20,18,20,20))
+        self.box.setSpacing(16 if key in ("overview","training") else 20)
+        self.adaptive=[]
         getattr(self,'build_'+key)()
         self.box.addStretch()
-        self.box.addWidget(label('●  ORVEXA  /  CREW HEALTH INTELLIGENCE                                        PYTHON DESKTOP',8,'#3f627b'))
+        self.box.addWidget(label('Research prototype | Reference ranges are illustrative',12,MUTED))
         old=self.scroll.takeWidget()
         self.scroll.setWidget(content)
         if old:
             old.deleteLater()
         self._page_initialized=True
+        self.apply_responsive()
         self.cancel_button.setVisible(self.busy)
-        if preserve_scroll:
-            QTimer.singleShot(0,lambda:self.scroll.verticalScrollBar().setValue(old_scroll) if not self._closing else None)
+        QTimer.singleShot(0,lambda:self.scroll.verticalScrollBar().setValue(old_scroll) if not self._closing else None)
 
-    def heading(self,title,subtitle,export=False):
-        text=QVBoxLayout()
-        text.setSpacing(7)
-        text.addWidget(label(title,25,'#eef7ff'))
-        text.addWidget(label(subtitle,10,'#829bb4',wrap=True))
-        action=button('Export Report' if export else 'Enter Data',self.export_report if export else self.edit_metrics,
-                      icon='download' if export else 'plus')
-        action.setObjectName('ExportButton' if export else 'MetricsButton')
-        self.box.addLayout(row(text,None,action))
+    def heading(self,title,subtitle,export=False,entry=True,extra=None):
+        text=QVBoxLayout();text.setSpacing(6)
+        text.addWidget(label(title,32,TEXT,True,wrap=True))
+        text.addWidget(label(subtitle,14,MUTED,wrap=True))
+        heading_row=QHBoxLayout();heading_row.setSpacing(20);heading_row.addLayout(text,1)
+        if entry or export:
+            action=button('Export Report' if export else 'Enter Data',self.export_report if export else self.edit_metrics,icon='download' if export else 'plus',primary=True)
+            action.setObjectName('ExportButton' if export else 'MetricsButton')
+            heading_row.addWidget(action,0,Qt.AlignmentFlag.AlignVCenter)
+        if extra:heading_row.addWidget(extra,0,Qt.AlignmentFlag.AlignVCenter)
+        self.box.addLayout(heading_row)
 
     def metric_cards(self):
         m=self.metrics
-        defs=[('heart','Heart Rate',f'{m.heart:g}','bpm',f'Baseline: {m.baseline_heart:g} bpm','heart','#ed8eab',m.heart<45 or m.heart>110),
-              ('spo2','SpO₂',f'{m.spo2:g}','%', 'Reference: 95–100%','drop','#5bcde9',m.spo2<95),
-              ('temperature','Temperature',f'{m.temperature:.1f}','°C','Reference: 36.2–37.2 °C','temp','#e3b77f',not 36.2<=m.temperature<=37.2),
-              ('sleep_hours','Sleep & Recovery',str(round(m.sleep_hours*60)//60),f'h {round(m.sleep_hours*60)%60:02d} min','Target: 7–9 hours','moon','#a99bec',not 7<=m.sleep_hours<=9)]
-        layout=QHBoxLayout()
-        layout.setSpacing(13)
-        for key,title,value,unit,baseline,ic,color,warn in defs:
-            values=self.chart_data(key,1)[0]
-            note=('Below target' if m.sleep_hours<7 else 'Above target') if key=='sleep_hours' and warn else 'Attention' if warn else 'Within range'
-            card=MetricCard(title,value,unit,baseline,ic,color,values,note,warn)
-            card.clicked.connect(lambda key=key:self.select_metric(key))
-            layout.addWidget(card,1)
-        return layout
+        defs=[('heart','Heart Rate',f'{m.heart:g}','bpm',f'Baseline: {m.baseline_heart:g} bpm','heart',m.heart<45 or m.heart>110),
+              ('spo2','SpO\u2082',f'{m.spo2:g}','%', 'Reference: 95-100%','drop',m.spo2<95),
+              ('temperature','Temperature',f'{m.temperature:.1f}','\u00b0C','Reference: 36.2-37.2 \u00b0C','temp',not 36.2<=m.temperature<=37.2),
+              ('sleep_hours','Sleep Duration',str(round(m.sleep_hours*60)//60),f'h {round(m.sleep_hours*60)%60:02d} min','Target: 7-9 hours','moon',not 7<=m.sleep_hours<=9)]
+        layout=QGridLayout();layout.setSpacing(16)
+        self.metric_grid=layout;self.metric_widgets=[];self.metric_columns=None
+        for key,title,value,unit,baseline,ic,warn in defs:
+            values,stamps=self.chart_data(key,1)
+            note='Outside illustrative range' if warn else 'Within illustrative range'
+            if self.current_id is None:
+                value,unit,note,warn='\u2014',('h' if key=='sleep_hours' else unit),'Enter a measurement',False
+                if key=='heart' and self.repo.get_setting('baseline',None) is None:baseline='Profile baseline not set'
+            card=MetricCard(title,value,unit,baseline,ic,COLORS[key],values,note,warn,compact=self.view=='health',selected=self.chart_key==key and self.view=='health',timestamps=stamps)
+            card.clicked.connect(lambda key=key:self.select_metric(key));self.metric_widgets.append(card)
+        self.reflow_metrics();return layout
 
     def chart_data(self,key,period):
         now=datetime.now(timezone.utc)
@@ -233,161 +321,132 @@ class MainWindow(QMainWindow):
                 self.chart_cache[cache_key]=(records,stamps)
             records,stamps=self.chart_cache[cache_key]
             return [r['metrics'][key] for r in records],stamps
-        base={'heart':[66,65,66,68,67,66,65,67,69,68,67,66,68,67,68,69,68,68],
-              'spo2':[98,98,97,98,99,98,98,99,98,97,98,98,99,98,98,98,98,98],
-              'temperature':[36.5,36.6,36.5,36.6,36.7,36.6,36.5,36.6,36.6,36.5,36.6,36.7,36.6,36.6,36.5,36.6,36.6,36.6],
-              'sleep_hours':[7.3,7.1,6.9,7.4,6.8,7.0,6.7]}
-        values=base[key]
-        return values,[now.timestamp()-period*86400*(len(values)-1-i)/max(1,len(values)-1) for i in range(len(values))]
+        return [],[]
 
     def chart_card(self,wide=False):
-        card=Card(padding=20)
-        text=QVBoxLayout()
-        text.setSpacing(5)
-        text.addWidget(label('Metric Trends',14,'#dbeaf6'))
-        text.addWidget(label('Saved Measurements' if self.measurements else 'DEMO · SAMPLE CHART',9,'#6f8da5'))
-        periods=QHBoxLayout()
-        periods.setSpacing(4)
+        card=Card(padding=16 if not wide else 20);card.box.setSpacing(8);titles={'heart':'Heart Rate','spo2':'SpO\u2082','temperature':'Temperature','sleep_hours':'Sleep Duration'}
+        unit={'heart':'bpm','spo2':'%','temperature':'\u00b0C','sleep_hours':'h'}[self.chart_key]
+        text=QVBoxLayout();text.setSpacing(4)
+        text.addWidget(label(titles[self.chart_key],19,COLORS[self.chart_key],True))
+        if wide:
+            actual=f'{getattr(self.metrics,self.chart_key):g}' if self.current_id is not None else '\u2014'
+            text.addLayout(row(label(actual,42,TEXT,True),label(unit,14,MUTED),None,spacing=4));text.addWidget(label('Latest saved measurement',12,MUTED))
+        periods=QHBoxLayout();periods.setSpacing(4)
         for days,title in [(1,'24 h'),(7,'7 days'),(30,'30 days')]:
-            tab=button(title,lambda days=days:self.change_period(days))
-            tab.setObjectName('Tab')
-            tab.setCheckable(True)
-            tab.setChecked(self.chart_period==days)
-            tab.setMinimumHeight(27)
-            periods.addWidget(tab)
+            tab=button(title,lambda days=days:self.change_period(days));tab.setObjectName('Tab');tab.setCheckable(True);tab.setChecked(self.chart_period==days);tab.setMinimumHeight(36);periods.addWidget(tab)
         card.box.addLayout(row(text,None,periods))
-        tabs=QHBoxLayout()
-        tabs.setSpacing(6)
-        for key,title in [('heart','Heart Rate'),('spo2','SpO₂'),('temperature','Temperature'),('sleep_hours','Sleep')]:
-            tab=button(title,lambda key=key:self.change_chart(key))
-            tab.setObjectName('Tab')
-            tab.setCheckable(True)
-            tab.setChecked(self.chart_key==key)
-            tab.setMinimumHeight(26)
-            tabs.addWidget(tab)
-        tabs.addStretch()
-        card.box.addLayout(tabs)
         values,stamps=self.chart_data(self.chart_key,self.chart_period)
+        card.box.addWidget(label(f'{len(values)} recorded observations',13,MUTED))
         ticks=[]
         if stamps:
             span=stamps[-1]-stamps[0]
-            for i in range(5 if span>0 else 1):
-                position=i/4 if span>0 else .5
-                stamp=stamps[0]+position*span
-                ticks.append((position,datetime.fromtimestamp(stamp).strftime('%H:%M' if self.chart_period==1 else '%m-%d')))
+            for i in range(4 if span>0 else 1):
+                pos=i/3 if span>0 else .5;stamp=stamps[0]+pos*span
+                ticks.append((pos,datetime.fromtimestamp(stamp).strftime('%H:%M' if self.chart_period==1 else '%d %b')))
         baseline={'heart':self.metrics.baseline_heart,'spo2':98,'temperature':36.6,'sleep_hours':8}[self.chart_key]
-        unit={'heart':'bpm','spo2':'%','temperature':'°C','sleep_hours':'h'}[self.chart_key]
-        chart=HealthChart(values,ticks,baseline,unit,self.current_id is None,timestamps=stamps)
-        chart.setMinimumHeight(245 if wide else 166)
-        card.box.addWidget(chart,1)
+        chart=HealthChart(values,ticks,baseline,unit,False,timestamps=stamps,color=COLORS[self.chart_key],gap_fraction=min(1,self.chart_period*86400*.25/max(1,stamps[-1]-stamps[0])) if len(stamps)>1 else 1)
+        chart.setMinimumHeight(245 if wide else 145);card.box.addWidget(chart,1)
         if values:
-            summary=f'Average  {sum(values)/len(values):.1f} {unit}        Minimum  {min(values):g}        Maximum  {max(values):g}'
-            card.box.addWidget(label(summary,9,'#8ca7be'))
-        if len(values)==1:
-            card.box.addWidget(label('Add another measurement to view trends.',9,'#6f8da5'))
-        self.chart_widget=card
-        return card
+            summary=f'Average {sum(values)/len(values):.1f} {unit}   |   Low {min(values):g}   |   High {max(values):g}'
+            card.box.addWidget(label(summary,13,TEXT,wrap=True))
+            card.box.addWidget(label(f'Dashed line: {"personal baseline" if self.chart_key=="heart" else "illustrative reference midpoint"} ({baseline:g} {unit})',12,MUTED,wrap=True))
+        elif self.current_id is None:card.box.addWidget(button('Enter Data',self.edit_metrics,secondary=True),alignment=Qt.AlignmentFlag.AlignLeft)
+        else:card.box.addWidget(label('Choose a longer time range or enter a new reading.',13,MUTED,wrap=True))
+        if not wide:card.box.addWidget(button('View Health Metrics',lambda:self.show_view('health'),secondary=True),alignment=Qt.AlignmentFlag.AlignLeft)
+        self.chart_widget=card;return card
 
     def current_analysis(self):
         return safety_analysis(self.metrics) if self.metrics.concerns() else self.analysis
 
     def ai_card(self):
-        card=Card(padding=21)
-        card.setObjectName('AI')
-        card.setMinimumWidth(285)
-        title=QVBoxLayout()
-        title.setSpacing(4)
-        title.addWidget(label('✦  ORVEXA Intelligence',14,'#dff7ff'))
-        title.addWidget(label('INTELLIGENCE FOR EVERY ORBIT',8,'#66a5b4'))
-        card.box.addLayout(row(title,None,label('AI' if self.analysis and self.analysis.mode=='ai' else 'SETUP',8,'#79b2c3')))
-        analysis=self.current_analysis()
-        card.box.addSpacing(3)
-        card.box.addWidget(label(analysis.title if analysis else 'Every metric\nhas a story.',19,'#e4f5ff',wrap=True))
-        summary=analysis.summary if analysis else 'Connect a model to get an explanation of current health status and a workout plan based on your measurements.'
-        card.box.addWidget(label(summary,11,'#8fadc2',wrap=True))
+        self.analysis_status_label=None
+        card=Card(padding=18);card.setObjectName('AI');card.box.addWidget(label('Analysis' if self.view=='assistant' else 'AI Assistant',19,TEXT,True))
+        analysis=self.current_analysis() if self.current_id is not None or self.metrics.concerns() else None
         if analysis:
-            card.box.addWidget(label('  ·  '.join(analysis.reasons[:2]),9,'#68bac8',wrap=True))
+            mode=analysis.mode;card.box.addWidget(label('Local safety review' if mode=='guardrail' else 'AI-generated draft',13,WARN if mode=='guardrail' else ACCENT,True))
+            card.box.addWidget(label(analysis.title,16,TEXT,True,wrap=True));card.box.addWidget(label(analysis.summary,13,MUTED,wrap=True))
         else:
-            card.box.addWidget(label('OpenAI API  ·  Local Ollama',9,'#68bac8'))
-        card.box.addStretch()
-        analyze=button('Analyzing…' if self.busy else 'Run AI Analysis',self.analyze,icon='spark',primary=True)
-        analyze.setObjectName('AnalyzeButton')
-        analyze.setEnabled(not self.busy)
-        card.box.addWidget(analyze)
-        card.box.addWidget(label('Draft recommendations for review by the mission medical officer',8,'#598393',wrap=True))
-        self.ai_widget=card
-        return card
+            self.analysis_status_label=label(self.connection_status(),13,MUTED);card.box.addWidget(self.analysis_status_label)
+        if self.view!='assistant':card.box.addWidget(button('Configure AI' if not self.configured() else 'Open Assistant',lambda:self.open_ai_settings() if not self.configured() else self.show_view('assistant'),secondary=True))
+        if self.view=='assistant':
+            analyze=button('Run AI Analysis',self.analyze,primary=True);analyze.setObjectName('AnalyzeButton');analyze.setEnabled(not self.busy and self.current_id is not None and (self.configured() or bool(self.metrics.concerns())));card.box.addWidget(analyze)
+        self.ai_widget=card;return card
+
+    def open_ai_settings(self):
+        self.settings_section=1;self.show_view("settings")
+
+    def configured(self):
+        if self.config.provider=="OpenAI" and not self.config.api_key.strip():return False
+        try:self.config.validate();return True
+        except ValueError:return False
+
+    def connection_status(self):
+        if self.busy:return 'Request in progress'
+        if self.ai_state:return self.ai_state
+        return 'Configured (not verified)' if self.configured() else 'Connection required'
 
     def training_section(self):
-        plan=self.get_plan()
-        start=button('Start Workout',self.start_workout,icon='play',primary=True)
-        start.setEnabled(bool(plan))
-        self.box.addLayout(row(label('Your Workout Today',15,'#dbeaf6'),None,start))
-        if not plan:
-            self.box.addWidget(self.notice('Workout Plan Paused' if self.metrics.concerns() else 'No Exercises Suggested',
-                'Contact the mission medical officer to review the current readings.' if self.metrics.concerns() else
-                'The model returned an analysis without exercises. Review its explanation or request a new analysis.'))
-            return
-        self.box.addWidget(label(f'{sum(e.minutes for e in plan)} min  ·  '+('AI-GENERATED PLAN' if self.analysis and self.analysis.mode=='ai' else 'SAMPLE PLAN · NO AI PLAN GENERATED YET'),9,'#6e91aa'))
-        cards=QHBoxLayout()
-        cards.setSpacing(13)
-        icons=['dumbbell','cycle','move']
-        colors=['#69cde6','#a59be9','#6bc7a8']
-        for i,exercise in enumerate(plan):
-            card=Card(padding=17)
-            head=label(exercise.category,8,colors[i%3])
-            symbol=label('',10)
-            symbol.setPixmap(make_icon(icons[i%3],colors[i%3],26).pixmap(26,26))
-            card.box.addLayout(row(symbol,None,head))
-            card.box.addWidget(label(exercise.name,12,'#d9ebf8',wrap=True))
-            card.box.addWidget(label(exercise.description,9,'#7897b0',wrap=True))
-            card.box.addStretch()
-            details=button('→',lambda exercise=exercise:self.exercise_details(exercise),secondary=True)
-            details.setFixedWidth(30)
-            details.setToolTip('Exercise Details')
-            card.box.addLayout(row(label(f'{exercise.minutes} min  ·  {exercise.equipment}',9,'#8eabc1',wrap=True),None,details))
-            cards.addWidget(card,1)
-        self.box.addLayout(cards)
+        plan=self.get_plan();summary=Card();summary.box.addWidget(label('AI-generated draft' if self.analysis and self.analysis.mode=='ai' else 'Sample plan',13,MUTED,True))
+        start=button('Start Workout',self.start_workout,icon='play',primary=True);start.setEnabled(bool(plan))
+        total=sum(e.minutes for e in plan)
+        summary.box.addLayout(row(label(f'{total} min' if plan else 'Plan paused',38,TEXT,True),None,start))
+        summary.box.addWidget(label(f'{len(plan)} planned exercises | '+', '.join(dict.fromkeys(e.equipment for e in plan)) if plan else 'Contact the mission medical officer to review current readings.',14,MUTED,wrap=True))
+        if plan:
+            timeline=QHBoxLayout();timeline.setSpacing(4)
+            tones=['#69CDE1','#A49AF4','#72CDB2']
+            for i,e in enumerate(plan):
+                item=QFrame();item.setStyleSheet(f'background:{tones[i%3]};border-radius:4px;');item.setFixedHeight(8);item.setAccessibleName(f'{e.category}: {e.minutes} planned minutes');timeline.addWidget(item,e.minutes)
+            summary.box.addLayout(timeline)
+            summary.box.addWidget(label('  /  '.join(f'{e.category} {e.minutes} min' for e in plan),13,MUTED,wrap=True))
+        self.box.addWidget(summary)
+        self.box.addWidget(label('Exercise sequence',19,TEXT,True))
+        for i,e in enumerate(plan):
+            card=Card(padding=12);head=QVBoxLayout();head.setSpacing(3);head.addWidget(label(f'{i+1:02d} / {e.category}',13,tones[i%3],True));head.addWidget(label(e.name,17,TEXT,True,wrap=True));head.addWidget(label(e.description+' | '+e.equipment,14,MUTED,wrap=True))
+            details=button('Details',lambda e=e:self.exercise_details(e),secondary=True)
+            line=QHBoxLayout();line.setSpacing(20);line.addLayout(head,1);line.addWidget(label(f'{e.minutes} min',20,TEXT,True));line.addWidget(details);card.box.addLayout(line);self.box.addWidget(card)
 
     def notice(self,title,text):
         card=Card(padding=15)
         card.setObjectName('Notice')
         card.box.setSpacing(5)
-        card.box.addWidget(label(title,11,'#dfc28e'))
-        card.box.addWidget(label(text,10,'#9f957f',wrap=True))
+        card.box.addWidget(label(title,13,'#e4b672',True))
+        card.box.addWidget(label(text,12,'#c8ba9f',wrap=True))
         return card
 
     def build_overview(self):
-        self.heading('Mission Overview','Your health, monitored on every orbit.')
-        self.box.addWidget(Hero(self.name,bool(self.metrics.concerns())))
-        self.box.addLayout(row(label('Vital Signs',15,'#dbeaf6'),None,
-            label('MANUAL ENTRY' if self.current_id else 'DEMO DATA',8,'#8a9dad')))
+        self.heading('Mission Overview','Your latest measurements and training activity.')
+        self.box.addWidget(Hero(self.name,bool(self.metrics.concerns()) if self.current_id else False,source=self.measurement_source(),role=self.role))
+        self.box.addLayout(row(label('Latest measurements',19,TEXT,True),None,label('Manual entry',13,MUTED)))
         self.box.addLayout(self.metric_cards())
-        middle=QHBoxLayout()
-        middle.setSpacing(18)
-        middle.addWidget(self.chart_card(),5)
-        middle.addWidget(self.ai_card(),3)
-        self.box.addLayout(middle)
-        self.training_section()
-        self.box.addWidget(self.notice('Recovery Is Part of the Mission',
-            f'Sleep duration: {sleep_label(self.metrics.sleep_hours)}. Consider your well-being and the crew schedule agreed with the mission team.'))
+        right=QWidget();rightbox=QVBoxLayout(right);rightbox.setContentsMargins(0,0,0,0);rightbox.setSpacing(12)
+        plan=self.get_plan();training=Card(padding=14);training.box.setSpacing(6);training.box.addWidget(label('Training plan',19,TEXT,True));training.box.addWidget(label('AI-generated draft' if self.analysis and self.analysis.mode=='ai' else 'Sample plan',13,MUTED))
+        training.box.addWidget(label(f'{sum(e.minutes for e in plan)} min' if plan else 'Plan paused',28,TEXT,True));training.box.addWidget(label(f'{len(plan)} planned exercises | Specialist review required' if plan else 'Review current readings with the mission medical officer.',13,MUTED,wrap=True))
+        actions=QHBoxLayout();review=button('Review plan',lambda:self.show_view('training'),secondary=True);actions.addWidget(review);start=button('Start Workout',self.start_workout,secondary=True);start.setEnabled(bool(plan));actions.addWidget(start);training.box.addLayout(actions);rightbox.addWidget(training)
+        rightbox.addWidget(self.ai_card());rightbox.addStretch()
+        self.box.addLayout(self.columns(self.chart_card(),right,(64,36)))
 
     def build_health(self):
-        self.heading('Health Metrics','Turn individual readings into a clear picture of crew health.')
+        self.heading('Health Metrics','Explore recorded measurements and changes over time.',entry=True)
+        self.box.addWidget(label(self.measurement_source()+' | Manual entry',13,MUTED,wrap=True))
         self.box.addLayout(self.metric_cards())
-        self.box.addWidget(self.chart_card(wide=True))
-        details=Card()
-        details.box.addWidget(label('Personal Profile',15,'#dfecf7'))
-        for name,value in [('Resting Heart Rate Baseline',f'{self.metrics.baseline_heart:g} bpm'),
-                           ('Change from Baseline',f'{self.metrics.heart-self.metrics.baseline_heart:+g} bpm'),
-                           ('Self-Reported Fatigue',f'{self.metrics.fatigue:g} of 10'),
-                           ('Pain or Discomfort','Reported' if self.metrics.symptoms else 'Not Reported')]:
-            details.box.addLayout(row(label(name,11,'#819fb8'),None,label(value,11,'#c5dcec')))
-        details.box.addWidget(label('Reference ranges are illustrative. Individual limits must be set by the mission medical officer.',10,'#687f95',wrap=True))
-        self.box.addWidget(details)
+        details=Card();details.setMinimumWidth(225)
+        details.box.addWidget(label('Measurement context',19,TEXT,True,wrap=True))
+        m=self.metrics;actual=self.current_id is not None
+        entries=[('Personal baseline',f'{m.baseline_heart:g} bpm' if actual or self.repo.get_setting('baseline',None) is not None else 'Not set'),('Change from baseline',f'{m.heart-m.baseline_heart:+g} bpm' if actual else '\u2014'),('Self-reported fatigue',f'{m.fatigue:g} of 10' if actual else '\u2014'),('Reported discomfort',('Reported' if m.symptoms else 'Not reported') if actual else '\u2014')]
+        for title,value in entries:
+            details.box.addWidget(label(title,13,MUTED));details.box.addWidget(label(value,21,TEXT,True))
+        details.box.addWidget(label('Reference ranges are illustrative. Individual limits must be set by the mission medical officer.',13,MUTED,wrap=True));details.box.addStretch()
+        self.box.addLayout(self.columns(self.chart_card(wide=True),details,(72,28)))
+        history=Card();history.box.addLayout(row(label('Recent observations',19,TEXT,True),None,button('Reports',lambda:self.show_view('reports'),secondary=True)))
+        records=self.measurements[-5:]
+        unit={'heart':'bpm','spo2':'%','temperature':'\u00b0C','sleep_hours':'h'}[self.chart_key]
+        if records:
+            for r in reversed(records):history.box.addLayout(row(label(datetime.fromisoformat(r['at']).astimezone().strftime('%d %b %Y, %H:%M'),13,MUTED),None,label(f'{r["metrics"][self.chart_key]:g} {unit}',15,TEXT,True)))
+        else:history.box.addWidget(label('No saved observations yet.',14,MUTED))
+        self.box.addWidget(history)
 
     def build_training(self):
-        self.heading('Movement. Even in Microgravity.','A plan informed by current readings and reported well-being.')
+        self.heading('Workouts','Review your exercise plan and recorded training sessions.',entry=False)
         self.box.addWidget(self.notice('Exercise Parameters Require Specialist Review',
             'The mission instructor and medical officer determine resistance, technique, intensity, and individual limitations.'))
         self.training_section()
@@ -395,7 +454,7 @@ class MainWindow(QMainWindow):
         journal.box.addWidget(label('Workout Log',16,'#dcebf8'))
         sessions=self.repo.sessions(limit=8)
         if not sessions:
-            journal.box.addWidget(label('Completed and saved workouts will appear here.',11,'#7e9bb3'))
+            journal.box.addWidget(label('No recorded workouts yet. Completed and saved sessions will appear here.',14,MUTED,wrap=True))
         for session in sessions[:8]:
             at=datetime.fromisoformat(session['at']).astimezone().strftime('%Y-%m-%d  %H:%M')
             journal.box.addLayout(row(label(at,11,'#97b1c6'),None,
@@ -403,72 +462,77 @@ class MainWindow(QMainWindow):
         self.box.addWidget(journal)
 
     def build_assistant(self):
-        self.heading('Your Orbital Assistant','Explanations of health metrics and guidance from the connected model.')
-        card=Card()
-        card.box.addLayout(row(label('ORVEXA Intelligence',17,'#dcf6ff'),None,
-            label(self.config.provider+' / '+self.config.model,9,'#6daebf')))
-        self.chat_browser=QTextBrowser()
-        self.chat_browser.setMinimumHeight(330)
-        self.chat_browser.setOpenExternalLinks(False)
-        card.box.addWidget(self.chat_browser)
-        self.update_chat()
-        self.chat_input=QLineEdit()
-        self.chat_input.setPlaceholderText('Ask about current health metrics or a workout…')
-        self.chat_input.setMaxLength(2000)
-        self.chat_input.setText(self.chat_draft)
-        self.chat_input.textChanged.connect(self.set_chat_draft)
-        self.chat_input.returnPressed.connect(self.send_chat)
-        self.send_button=button('Send',self.send_chat,icon='arrow',primary=True)
-        self.send_button.setEnabled(not self.busy)
-        card.box.addLayout(row(self.chat_input,self.send_button))
-        suggestions=QHBoxLayout()
-        for question in ['How can I recover?','What is ARED used for?','How should short sleep be considered?']:
-            suggestions.addWidget(button(question,lambda question=question:self.send_chat(question),secondary=True))
-        suggestions.addStretch()
-        card.box.addLayout(suggestions)
-        card.box.addWidget(label('The model receives current metrics, your question, and chat context. The API key is not stored in the database.\nThis chat does not replace consultation with the mission medical officer.',9,'#66889f',wrap=True))
-        self.box.addWidget(card)
-        self.box.addWidget(self.ai_card())
+        self.connection_label=label(self.connection_status(),13,ACCENT,True)
+        self.heading('AI Assistant','Explore your recorded measurements with the configured model.',entry=False,extra=self.connection_label)
+        chat=Card(padding=20);chat.box.addWidget(label('Conversation',19,TEXT,True))
+        self.chat_browser=QTextBrowser();self.chat_browser.setMinimumHeight(270);self.chat_browser.setOpenExternalLinks(False);chat.box.addWidget(self.chat_browser,1);self.update_chat()
+        if not self.configured():chat.box.addWidget(button('Configure AI',self.open_ai_settings,primary=True),alignment=Qt.AlignmentFlag.AlignHCenter)
+        self.chat_input=Composer();self.chat_input.setObjectName('Composer');self.chat_input.setPlaceholderText('Ask about your latest measurement or workout plan...');self.chat_input.setText(self.chat_draft);self.chat_input.textChanged.connect(lambda:self.set_chat_draft(self.chat_input.text()));self.chat_input.submitted.connect(self.send_chat)
+        self.send_button=button('Send',self.send_chat,icon='arrow',primary=True);self.send_button.setEnabled(not self.busy and self.configured() and self.current_id is not None)
+        composer=QHBoxLayout();composer.addWidget(self.chat_input,1);composer.addWidget(self.send_button,0);chat.box.addLayout(composer)
+        suggestions=QHBoxLayout();self.suggestion_buttons=[]
+        for title,question in [('Latest readings','Explain my latest measurements.'),('Exercise plan','Explain how this workout plan is structured.'),('ARED','What is ARED used for?')]:
+            action=button(title,lambda question=question:self.send_chat(question),secondary=True);action.setEnabled(self.configured() and self.current_id is not None and not self.busy);suggestions.addWidget(action);self.suggestion_buttons.append(action)
+        chat.box.addLayout(suggestions)
+        chat.box.addWidget(label('Draft information only. Consult the mission medical officer. The model receives current metrics, your question and recent chat context.',13,MUTED,wrap=True))
+        context=Card();context.setMinimumWidth(225);context.box.addWidget(label('Request context',19,TEXT,True));context.box.addWidget(label(self.measurement_source(),13,MUTED,wrap=True));context.box.addWidget(label('Manual entry | No sensors',13,MUTED));context.box.addWidget(label(self.config.provider+' / '+self.config.model,14,TEXT,True,wrap=True));context.box.addWidget(label('OpenAI sends request data externally. API credit is required.' if self.config.provider=='OpenAI' else 'Ollama accepts local addresses and runs on this computer.',13,MUTED,wrap=True));context.box.addWidget(self.ai_card());context.box.addStretch()
+        self.box.addLayout(self.columns(chat,context,(72,28)))
 
     def set_chat_draft(self,text):
         self.chat_draft=text
 
     def update_chat(self):
         if not self.chat:
-            text='<p style="color:#a8c2d9;line-height:1.8">Welcome! Connect OpenAI or a local Ollama model in Settings. I can help explain your readings and draft a workout plan.</p>'
+            title='Connect your AI assistant' if not self.configured() else 'Discuss your recorded measurements'
+            detail='Configure OpenAI or local Ollama in Settings. No request is sent until you choose an action.' if not self.configured() else 'Enter a measurement first, then ask a question or request an analysis.' if self.current_id is None else 'Ask about the latest saved readings or existing workout plan.'
+            text=f'<div align="center"><br><br><span style="font-size:23px;color:#62DEDA">ORVEXA</span><h2>{title}</h2><p style="color:#A5B4C8">{detail}</p></div>'
         else:
-            text=''.join(f'<p style="color:{"#7edcf5" if role=="You" else "#abc5da"};line-height:1.8"><b>{html.escape(role)}</b><br>{html.escape(message).replace(chr(10),"<br>")}</p>' for role,message in self.chat)
-        self.chat_browser.setHtml(text)
-        self.chat_browser.verticalScrollBar().setValue(self.chat_browser.verticalScrollBar().maximum())
+            text=''.join(f'<p style="color:{"#62DEDA" if role=="You" else "#F1F5FB"};line-height:1.55"><b>{html.escape(role)}</b><br>{html.escape(message).replace(chr(10),"<br>")}</p>' for role,message in self.chat)
+        if self.busy:text+='<p style="color:#A5B4C8">Request in progress...</p>'
+        self.chat_browser.setHtml(text);self.chat_browser.verticalScrollBar().setValue(self.chat_browser.verticalScrollBar().maximum())
 
     def build_reports(self):
-        self.heading('Mission History','All measurements and workouts stored on this computer.',export=True)
+        self.heading('Reports & History','Review locally stored measurements and workout activity.',export=True)
+        self.box.addWidget(label('Export: JSON contains all supported data. CSV contains measurement history only. Files contain health information.',13,MUTED,wrap=True))
         total,session_count,session_seconds=self.repo.counts()
-        stats=QHBoxLayout()
+        strip=Card(padding=16);stats=QHBoxLayout()
         for title,value in [('Measurements Saved',str(total)),('Workouts Logged',str(session_count)),('Workout Time',f'{session_seconds/60:.1f} min')]:
-            card=Card()
-            card.box.addWidget(label(title,10,'#809eb6'))
-            card.box.addWidget(label(value,29,'#dceefa'))
-            stats.addWidget(card,1)
-        self.box.addLayout(stats)
+            group=QVBoxLayout();group.addWidget(label(title,13,MUTED));group.addWidget(label(value,28,TEXT,True));stats.addLayout(group,1)
+        strip.box.addLayout(stats);self.box.addWidget(strip)
+        tabs=QHBoxLayout()
+        for kind,name in [('measurements','Measurements'),('workouts','Workouts')]:
+            tab=button(name,lambda kind=kind:self.report_switch(kind));tab.setObjectName('Tab');tab.setCheckable(True);tab.setChecked(self.report_kind==kind);tabs.addWidget(tab)
+        tabs.addStretch();self.box.addLayout(tabs)
+        if self.report_kind=='workouts':
+            self.build_workout_history();return
         if not total:
-            self.box.addWidget(self.notice('No measurements have been logged yet','Add your first measurement. Demo values are not included in the history.'))
+            empty=Card(padding=20)
+            empty.box.addWidget(label('No measurements have been logged yet',16,'#eaf3ff',True))
+            empty.box.addWidget(label('Add your first measurement. Sample values are not included in the history.',12,'#9caec1',wrap=True))
+            empty.box.addWidget(button('Enter Data',self.edit_metrics,icon='plus',primary=True),alignment=Qt.AlignmentFlag.AlignLeft)
+            self.box.addWidget(empty)
         else:
             records=self.repo.measurements(limit=self.PAGE_SIZE,offset=self.report_offset)
             table=QTableWidget(len(records),7)
-            table.setHorizontalHeaderLabels(['Date','Heart Rate','SpO₂','Temp.','Sleep','Fatigue','Well-being'])
+            table.setHorizontalHeaderLabels(['Date & Time','Heart Rate (bpm)','SpO₂','Temp.','Sleep','Fatigue','Well-being'])
             table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-            table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.ResizeToContents)
+            table.horizontalHeader().setSectionResizeMode(0,QHeaderView.ResizeMode.Interactive)
+            table.setColumnWidth(0,172)
             table.verticalHeader().setVisible(False)
             table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
             table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
             table.setAlternatingRowColors(True)
-            table.setMinimumHeight(300)
+            table.setShowGrid(False)
+            table.verticalHeader().setDefaultSectionSize(49)
+            table.setMinimumHeight(max(360,min(520,self.height()-450)))
+            table.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
             for i,entry in enumerate(reversed(records)):
                 m=entry['metrics']
                 fields=[datetime.fromisoformat(entry['at']).astimezone().strftime('%Y-%m-%d %H:%M'),f'{m["heart"]:g}',f'{m["spo2"]:g} %',f'{m["temperature"]:.1f} °C',sleep_label(m['sleep_hours']),str(m['fatigue']),'Discomfort' if m['symptoms'] else 'No Symptoms']
                 for j,value in enumerate(fields):
-                    table.setItem(i,j,QTableWidgetItem(value))
+                    item=QTableWidgetItem(value)
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter if j else Qt.AlignmentFlag.AlignVCenter|Qt.AlignmentFlag.AlignLeft)
+                    table.setItem(i,j,item)
             self.box.addWidget(table)
             previous=button('← Newer',lambda:self.report_page(-1))
             previous.setEnabled(self.report_offset>0)
@@ -478,8 +542,26 @@ class MainWindow(QMainWindow):
                 label(f'{self.report_offset+1}–{self.report_offset+len(records)} of {total}',10,'#88a4bc'),None,following))
         self.box.addWidget(label('JSON exports all data. CSV contains measurement history for spreadsheets.\nThese files contain health information. Store them securely.',10,'#68859d',wrap=True))
 
+    def report_switch(self,kind):
+        self.report_kind=kind;self.report_offset=0;self.show_view('reports')
+
+    def build_workout_history(self):
+        records=self.repo.sessions(limit=self.PAGE_SIZE,offset=self.report_offset);table=QTableWidget(len(records),5);table.setHorizontalHeaderLabels(['Date & Time','Plan source','Tracked time','Completed','Exercises']);table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers);table.verticalHeader().hide();table.verticalHeader().setDefaultSectionSize(49);table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch);table.setMinimumHeight(360);table.setAlternatingRowColors(True)
+        for i,r in enumerate(records):
+            plan=json.loads(r['plan'])
+            fields=(datetime.fromisoformat(r['at']).astimezone().strftime('%d %b %Y, %H:%M'),'AI draft' if r['mode']=='ai' else 'Sample plan',f'{r["seconds"]/60:.1f} min',f'{r["completed"]} / {len(plan)}',', '.join(e['name'] for e in plan))
+            for j,value in enumerate(fields):table.setItem(i,j,QTableWidgetItem(value))
+        if records:
+            self.box.addWidget(table)
+            total=self.repo.counts()[1]
+            prev=button('Newer',lambda:self.report_page(-1));prev.setEnabled(self.report_offset>0)
+            nxt=button('Older',lambda:self.report_page(1));nxt.setEnabled(self.report_offset+len(records)<total)
+            self.box.addLayout(row(prev,None,label(f'{self.report_offset+1}-{self.report_offset+len(records)} of {total}',13,MUTED),None,nxt))
+        else:self.box.addWidget(label('No recorded workouts yet.',16,MUTED))
+        self.box.addWidget(label('JSON exports all supported data. CSV exports measurement history only. Exports contain health information; store them securely.',13,MUTED,wrap=True))
+
     def build_settings(self):
-        self.heading('Application Settings','Crew profile and AI connection.')
+        self.heading('Settings','Manage your crew profile, AI connection and local data.',entry=False)
         two=QHBoxLayout()
         two.setSpacing(20)
         profile=Card()
@@ -494,14 +576,15 @@ class MainWindow(QMainWindow):
         self.role_input.setMaxLength(60)
         profile.box.addWidget(self.role_input)
         profile.box.addWidget(label('Resting Heart Rate Baseline (bpm)',10,'#88a4bc'))
-        self.baseline_input=QDoubleSpinBox()
+        self.baseline_input=DoubleSpinBox()
         self.baseline_input.setDecimals(0)
         self.baseline_input.setRange(35,110)
         self.baseline_input.setValue(draft.get('baseline',self.metrics.baseline_heart))
         profile.box.addWidget(self.baseline_input)
         profile.box.addWidget(label('Value set in consultation with the mission medical officer.',9,'#618198',wrap=True))
         profile.box.addStretch()
-        profile.box.addWidget(button('Save Profile',self.save_profile,primary=True))
+        self.profile_status=label('',13,ACCENT);profile.box.addWidget(self.profile_status)
+        profile.box.addWidget(button('Save Profile',self.save_profile,primary=True),alignment=Qt.AlignmentFlag.AlignRight)
         ai=Card()
         ai.box.addWidget(label('AI Connection',17,'#deedf8'))
         ai.box.addWidget(label('Provider',10,'#88a4bc'))
@@ -524,14 +607,29 @@ class MainWindow(QMainWindow):
         ai.box.addWidget(self.url_input)
         self.provider_note=label('',10,'#6d91a8',wrap=True)
         ai.box.addWidget(self.provider_note)
-        ai.box.addWidget(button('Save Connection',self.save_ai_config,icon='spark',primary=True))
+        self.connection_save_status=label(self.connection_status(),13,MUTED);ai.box.addWidget(self.connection_save_status)
+        ai.box.addWidget(button('Save Connection',self.save_ai_config,icon='spark',primary=True),alignment=Qt.AlignmentFlag.AlignRight)
         self.provider_input.currentTextChanged.connect(self.provider_changed)
         self.provider_changed(self.provider_input.currentText(),initial=True)
-        two.addWidget(profile,1)
-        two.addWidget(ai,1)
-        self.box.addLayout(two)
-        self.box.addWidget(self.notice('Local Storage',str(self.repo.path)))
-        self.box.addWidget(label('OpenAI sends metrics to an external service when you request an analysis or ask a question.\nOllama runs locally; download and start the model before use.',10,'#738fa6',wrap=True))
+        stack=QStackedWidget();stack.addWidget(profile);stack.addWidget(ai)
+        self.settings_stack=stack
+        tabs=QHBoxLayout()
+        for i,title in enumerate(['Crew Profile','AI Connection','Data and Privacy']):
+            tab=button(title,lambda i=i:self.select_settings(i),secondary=True);tab.setObjectName('Tab');tab.setCheckable(True);tab.setChecked(i==self.settings_section);tabs.addWidget(tab)
+        self.settings_tabs=[tabs.itemAt(i).widget() for i in range(3)]
+        tabs.addStretch();self.box.addLayout(tabs);self.box.addWidget(stack)
+        storage=Card(padding=15)
+        storage.box.addWidget(label('Local Storage',13,'#eaf3ff',True))
+        storage.box.addWidget(label(str(self.repo.path),12,'#9caec1',wrap=True))
+        path_label=storage.box.itemAt(1).widget();path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        storage.box.addWidget(button('Copy Path',lambda:QApplication.clipboard().setText(str(self.repo.path)),secondary=True),alignment=Qt.AlignmentFlag.AlignLeft)
+        storage.box.addWidget(label('Saved measurements, profile, analysis and workouts are stored locally. JSON exports all supported records; CSV exports measurements. The database is not encrypted. OpenAI sends request data externally only on request; Ollama runs locally. API keys stay in memory.',14,MUTED,wrap=True));storage.box.addStretch()
+        stack.addWidget(storage);stack.setCurrentIndex(self.settings_section)
+        stack.setMaximumWidth(760)
+
+    def select_settings(self,index):
+        self.settings_section=index;self.settings_stack.setCurrentIndex(index)
+        for i,tab in enumerate(self.settings_tabs):tab.setChecked(i==index)
 
     def provider_changed(self,provider,initial=False):
         is_openai=provider=='OpenAI'
@@ -562,7 +660,8 @@ class MainWindow(QMainWindow):
             self.cancel_job(notify=False)
             self.chat=[]
         self.profile_name.setText(name)
-        self.profile_role.setText(role+' · Crew 04')
+        self.profile_role.setText(role)
+        if hasattr(self,'profile_status'):self.profile_status.setText('Profile saved')
         self.notify('Profile saved')
 
     def save_ai_config(self):
@@ -580,6 +679,8 @@ class MainWindow(QMainWindow):
         if config!=self.config:
             self.cancel_job(notify=False)
         self.config=config
+        self.ai_state=""
+        if hasattr(self,'connection_save_status'):self.connection_save_status.setText('Configuration saved (not verified)')
         self.notify('Connection saved. The API key remains available until the app is closed.' if config.provider=='OpenAI' else 'Ollama connection saved.')
 
     def storage_error(self,exc):
@@ -590,7 +691,8 @@ class MainWindow(QMainWindow):
 
     def change_period(self,days):
         self.chart_period=days
-        self.refresh_chart()
+        if self.view=="health":self.show_view("health",preserve_scroll=True)
+        else:self.refresh_chart()
 
     def change_chart(self,key):
         self.chart_key=key
@@ -616,12 +718,16 @@ class MainWindow(QMainWindow):
 
     def edit_metrics(self):
         dialog=MetricsDialog(self.metrics,self)
+        def persist(metrics):
+            try:return self.repo.add_measurement(metrics)
+            except (sqlite3.Error,OSError) as exc:raise OSError('Unable to save. Check the data folder and available disk space.') from exc
+        dialog.save_callback=persist
         try:
             if dialog.exec()!=QDialog.DialogCode.Accepted:
                 return
             metrics=dialog.metrics()
             try:
-                new_id=self.repo.add_measurement(metrics)
+                new_id=dialog.saved_id if dialog.saved_id is not None else self.repo.add_measurement(metrics)
             except (sqlite3.Error,OSError) as exc:
                 self.storage_error(exc)
                 return
@@ -654,12 +760,16 @@ class MainWindow(QMainWindow):
             return True
         if self.config.provider=='OpenAI' and not self.config.api_key.strip():
             self.show_view('settings')
+            self.select_settings(1)
             self.notify('Add an OpenAI API key or select local Ollama.')
             return False
         return True
 
     def run_job(self,kind,question=None):
         if self.busy or not self.ready_for_ai():
+            return
+        if self.current_id is None:
+            self.notify("Save a measurement before sending it to the model.")
             return
         self.busy=True
         snapshot=self.metrics
@@ -688,12 +798,15 @@ class MainWindow(QMainWindow):
     def refresh_job_ui(self):
         if self.view=='assistant':
             self.update_chat()
-            self.send_button.setEnabled(not self.busy)
+            self.send_button.setEnabled(not self.busy and self.configured() and self.current_id is not None)
+            self.connection_label.setText(self.connection_status())
+            if self.analysis_status_label is not None:self.analysis_status_label.setText(self.connection_status())
+            for action in self.suggestion_buttons:action.setEnabled(not self.busy and self.configured() and self.current_id is not None)
         self.cancel_button.setVisible(self.busy)
         for control in self.scroll.widget().findChildren(QPushButton):
             if control.objectName()=='AnalyzeButton':
                 control.setText('Analyzing…' if self.busy else 'Run AI Analysis')
-                control.setEnabled(not self.busy)
+                control.setEnabled(not self.busy and self.current_id is not None and (self.configured() or bool(self.metrics.concerns())))
 
     def cancel_job(self,notify=True):
         self.active_job=None
@@ -710,10 +823,15 @@ class MainWindow(QMainWindow):
             return
         if not self.ready_for_ai():
             return
+        if self.current_id is None:
+            self.notify("Save a measurement before sending it to the model.")
+            return
         if not isinstance(question,str):
             question=self.chat_input.text().strip()
         if not question.strip():
             return
+        if len(question)>2000:
+            self.notify('Enter a question of up to 2,000 characters.');return
         self.chat_draft=''
         if self.view=='assistant':
             self.chat_input.clear()
@@ -730,10 +848,12 @@ class MainWindow(QMainWindow):
             self.notify('Metrics changed while the request was running. Start a new analysis.')
             return
         if payload['error']:
+            self.ai_state='Request failed'
             self.refresh_job_ui()
             QMessageBox.warning(self,'AI Unavailable',payload['error'])
             self.notify('Could not get a response from the model.')
             return
+        self.ai_state='Verified by recent response' if not self.metrics.concerns() else ''
         if payload['kind']=='analysis':
             self.analysis=payload['result']
             try:
@@ -802,6 +922,7 @@ class MainWindow(QMainWindow):
     def export_report(self):
         file_name,file_filter=QFileDialog.getSaveFileName(self,'Save Report',f'ORVEXA-{datetime.now():%Y-%m-%d}.json','JSON (*.json);;CSV (*.csv)')
         if not file_name:
+            self.notify("Export cancelled")
             return
         try:
             path=Path(file_name)

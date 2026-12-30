@@ -8,7 +8,7 @@ ORVEXA is a native desktop application built with **Python and PySide6 (Qt)** fo
 
 Requirements: 64-bit Windows 10/11 or a modern Linux desktop environment, and **Python 3.10–3.13**. Python 3.12 is recommended. Python 3.14+ is not supported by the pinned Qt version.
 
-Extract the entire archive to a writable folder. Do not run files directly from the ZIP archive.
+Clone this repository or extract the entire source archive to a writable folder. Do not run files directly from the ZIP archive.
 
 ### Windows
 
@@ -58,23 +58,36 @@ Linux:
 .venv/bin/python main.py
 ```
 
+## Using the desktop interface
+
+When the virtual environment already exists, start directly in the project folder without reinstalling dependencies:
+
+```powershell
+.venv\Scripts\python.exe main.py
+```
+
+- **Mission Overview / Enter Data**: enter the actual measurements and choose **Save Measurements**. Until then, no physiological values or charts are shown. Example values in the manual-entry form are marked as examples and must be deliberately confirmed or replaced before saving.
+- **Health Metrics**: click a metric card, choose 24 h, 7 days or 30 days, and hover over the graph (or focus the graph and use the arrow keys) to inspect a displayed observation. The source and latest saved timestamp are shown in the overview and health page. Real empty periods stay empty.
+- **Workouts**: review **Details**, choose **Start Workout**, and use Start, Pause/Resume and Next/Finish. Progress shows the current exercise timer; the workout log records time actually tracked. Sample plans and AI-generated plans are labeled separately. Exercises require qualified specialist review.
+- **Reports**: switch between Measurements and Workouts, review your saved records, navigate Newer/Older pages, and choose **Export Report** to save CSV or JSON. Demo values are never exported as measurements.
+- **AI Assistant / Settings**: choose Settings > AI Connection, configure OpenAI or local Ollama, then save. Configure does not mean connected: reachability is only confirmed by an actual response. After saving a measurement, ask a question in AI Assistant or choose **Run AI Analysis** in its context panel. OpenAI requires its own API credit; all clinical limitations remain in force.
+- Keyboard: **Ctrl+1-6** switches pages, **Ctrl+M** opens manual measurement entry, **Ctrl+E** opens report export. Metric cards also support Enter/Space.
+
 ## Features
 
 - Dark, space-inspired desktop interface with Mission Overview, Health Metrics, AI Assistant, Workouts, Reports, and Settings.
 - Manual entry of resting heart rate, SpO₂, temperature, sleep duration, fatigue, baseline heart rate, and reported symptoms.
-- Charts for saved measurements across 24 hours, 7 days, and 30 days, preserving actual time intervals. Before the first manual entry, clearly labeled sample data is displayed. Empty periods are shown without invented measurements.
+- Charts for saved measurements across 24 hours, 7 days, and 30 days, preserving actual time intervals. Before the first manual entry, measurement panels are empty. No synthetic measurements are displayed. Empty periods are shown without invented measurements.
 - AI analysis and chat through the **OpenAI API** or a **local Ollama** model.
 - AI-generated draft workout plans using ARED, CEVIS, and mobility exercises suitable for a microgravity context.
 - Workout timer, pause, next-exercise controls, and saving of complete or partial sessions. The log records actual timer duration.
 - Local SQLite database, persistent history, and JSON/CSV export.
-- Paginated history (200 records per page); full export includes the entire database. Large charts retain peaks and troughs when display points are reduced.
+- Paginated history (200 records per page); full JSON export includes all supported measurement, analysis and workout records. Large charts retain peaks and troughs when display points are reduced.
 - Settings and chat drafts are preserved while navigating and waiting for responses. Up to 8 recent chat messages are included as context.
 
+## NASA Research References
 
-## NASA Science sourses
-
-NASA Research References
-ORVEXA is designed around astronaut health monitoring concepts and physiological considerations relevant to human spaceflight. The project’s health indicators, recovery monitoring concepts, and exercise-related features are aligned with research and publicly available educational resources from NASA.
+ORVEXA is designed around astronaut health monitoring concepts and physiological considerations relevant to human spaceflight. The resources below provide background for the project; they do not establish clinical validation or NASA endorsement.
 
 The following NASA resources provide scientific and operational context for the project:
 
@@ -115,7 +128,7 @@ Open **Settings → AI Connection**:
 1. Select `OpenAI`.
 2. Enter an OpenAI API key with available API credit and access to the selected model.
 3. The default model is `gpt-4.1-mini`. You may enter another Responses API model that supports JSON Schema.
-4. Select **Save Connection**, return to Mission Overview, and choose **Run AI Analysis**.
+4. Select **Save Connection**, return to AI Assistant, and choose **Run AI Analysis** after recording a measurement.
 
 API usage is billed separately from a ChatGPT subscription. The key is held in memory until the application closes; it is not written to SQLite or included in reports. Alternatively, set the `OPENAI_API_KEY` environment variable before launch. Health metrics, your question, and limited chat context are sent to OpenAI only when you request an analysis or response. Requests use `store: false`.
 
@@ -140,7 +153,7 @@ Downloading a model requires internet access, memory, and disk space. After down
 - Linux: `$XDG_DATA_HOME/orvexa/orvexa.sqlite3` or `~/.local/share/orvexa/orvexa.sqlite3`.
 - Set `ORVEXA_DATA_DIR` to use a custom data directory.
 
-This is a regular local database and is not encrypted. JSON exports include profile settings, measurements, analyses, and workouts; CSV exports include measurements. The file extension determines the export format (`.json` or `.csv`). Report writes are atomic: a failed save does not truncate an existing report.
+This is a regular local database and is not encrypted. JSON exports include measurements, analyses and workouts; CSV exports include measurements only. Profile settings and credentials are not exported. The file extension determines the export format (`.json` or `.csv`). Report writes are atomic: a failed save does not truncate an existing report.
 
 Timestamps are stored in UTC and displayed in the computer's local time. Changing the baseline heart rate does not create a new measurement or rewrite previous records. Each analysis is stored with its metric context and is not reused after the profile or measurements change.
 
@@ -150,11 +163,11 @@ The **Cancel Request** control keeps the interface usable. A request already sen
 
 ## Prototype Limitations and Safety
 
-No sensors or spacecraft systems are connected. Measurements are entered manually. The expedition information in the banner is illustrative sample content.
+No sensors or spacecraft systems are connected. Measurements are entered manually. The banner shows the crew profile and actual data-source status; the Earth photograph illustrates the mission context.
 
 ORVEXA is a research prototype, not a medical device. It does not diagnose conditions or clear anyone for exercise. When symptoms or configured alert values are present, the workout plan is paused pending review by the mission medical officer. Demonstration thresholds do not replace mission clinical protocols. Resistance, intensity, and technique for real exercise must be approved by qualified medical and exercise specialists.
 
-The project is Python source code, **not a packaged `.exe`**. This archive does not include BAT or SH launch scripts; start the application with the Python command shown above. The application and Qt were tested on Linux; Windows execution was not available in the original verification environment. Live requests to OpenAI/Ollama require your API key or a running local model and were not verified without those credentials/services; provider adapters were tested with a controlled local test server.
+The project is Python source code, **not a packaged `.exe`**. This repository does not include BAT or SH launch scripts; start the application with the Python command shown above. The original version was tested on Linux. The interface redesign was additionally verified on Windows 10 with Python 3.11 and native Qt offscreen tests. Live requests to OpenAI/Ollama require your API key or a running local model and were not verified without those credentials/services; provider adapters were tested with a controlled local test server.
 
 ## Tests
 
@@ -183,4 +196,3 @@ tests/                  Logic and interface tests
 ```
 
 Earth image credit: NASA via Unsplash, photo-1446776811953-b23d57bd21aa. Golos Text is distributed under the SIL Open Font License; see `assets/FONT-LICENSE.txt`.
-

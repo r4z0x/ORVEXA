@@ -96,9 +96,9 @@ class Repository:
             self.db.execute('INSERT INTO sessions(at,seconds,completed,plan,mode) VALUES(?,?,?,?,?)',
                             (timestamp(), int(seconds), int(completed), json.dumps([e.to_dict() for e in plan], ensure_ascii=False), mode))
 
-    def sessions(self, limit=None):
+    def sessions(self, limit=None, offset=0):
         query = 'SELECT * FROM sessions ORDER BY id DESC'
-        rows = self.db.execute(query + ' LIMIT ?', (limit,)) if limit is not None else self.db.execute(query)
+        rows = self.db.execute(query + ' LIMIT ? OFFSET ?', (limit,offset)) if limit is not None else self.db.execute(query)
         return [dict(row) for row in rows]
 
     def get_setting(self, key, default=None):

@@ -1,14 +1,17 @@
 """Native Qt components: icons, metric cards, orbital hero and painted charts."""
 from pathlib import Path
+from datetime import datetime
+from bisect import bisect_left
 from functools import lru_cache
 from PySide6.QtCore import Qt, QSize, QRectF, QPointF, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QIcon, QLinearGradient, QFont, QBrush
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QWidget, QLabel, QFrame, QPushButton, QHBoxLayout, QVBoxLayout, QSizePolicy
+from PySide6.QtWidgets import QWidget, QLabel, QFrame, QPushButton, QHBoxLayout, QVBoxLayout, QSizePolicy, QToolTip, QSpinBox, QDoubleSpinBox, QStyle, QStyleOptionSpinBox, QCheckBox, QStyleOptionButton
 from .charts import plot_samples
+from .theme import COLORS,TEXT,MUTED,ACCENT,WARN
 
 ASSETS = Path(__file__).resolve().parent.parent / 'assets'
-CYAN = '#54d8f4'
+CYAN = ACCENT
 ICONS = {
  'grid': '<rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/>',
  'pulse': '<path d="M2 12h5l3-8 4 16 3-8h5"/>',
@@ -51,20 +54,25 @@ def label(text, size=12, color='#d7e4f1', bold=False, wrap=False):
     widget = QLabel(str(text))
     widget.setTextFormat(Qt.TextFormat.PlainText)
     widget.setWordWrap(wrap)
+    # Role-based legibility, including legacy callers that requested tiny text.
+    if size <= 10:
+        size = 12
+    if color in {'#57778e','#536f88','#637f99','#6f8da5','#598393','#6e91aa','#7897b0','#687f95','#66889f','#68849c','#66859b','#618198','#68859d','#738fa6','#3f627b'}:
+        color = '#9caec1'
     widget.setStyleSheet(f'color:{color};font-size:{size}px;font-weight:{600 if bold else 400};background:transparent;border:none;')
     return widget
 
 def button(text, callback=None, icon=None, primary=False, secondary=False):
     widget = QPushButton(text)
     widget.setCursor(Qt.CursorShape.PointingHandCursor)
-    widget.setMinimumHeight(35)
+    widget.setMinimumHeight(44 if primary else 42)
     if primary:
         widget.setProperty('kind', 'primary')
     if secondary:
         widget.setProperty('kind', 'secondary')
     if icon:
-        widget.setIcon(make_icon(icon, '#08212d' if primary else '#9cb5cb', 18))
-        widget.setIconSize(QSize(16, 16))
+        widget.setIcon(make_icon(icon, '#08212d' if primary else '#aabdce', 18))
+        widget.setIconSize(QSize(20, 20))
     if callback:
         widget.clicked.connect(lambda checked=False: callback())
     return widget
@@ -82,6 +90,42 @@ def row(*widgets, spacing=12):
             layout.addWidget(widget)
     return layout
 
+class CheckBox(QCheckBox):
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        if self.isChecked():
+            option=QStyleOptionButton();self.initStyleOption(option)
+            rect=self.style().subElementRect(QStyle.SubElement.SE_CheckBoxIndicator,option,self)
+            p=QPainter(self);p.setRenderHint(QPainter.RenderHint.Antialiasing);p.setPen(QPen(QColor('#071A21'),2))
+            p.drawLine(QPointF(rect.left()+3,rect.center().y()),QPointF(rect.center().x()-1,rect.bottom()-4))
+            p.drawLine(QPointF(rect.center().x()-1,rect.bottom()-4),QPointF(rect.right()-3,rect.top()+4))
+
+class _SpinArrows:
+    def wheelEvent(self,event):
+        if self.hasFocus():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
+
+    def paintEvent(self,event):
+        super().paintEvent(event)
+        option=QStyleOptionSpinBox()
+        self.initStyleOption(option)
+        painter=QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for control,direction,enabled in ((QStyle.SubControl.SC_SpinBoxUp,-1,self.value()<self.maximum()),
+                                          (QStyle.SubControl.SC_SpinBoxDown,1,self.value()>self.minimum())):
+            center=self.style().subControlRect(QStyle.ComplexControl.CC_SpinBox,option,control,self).center()
+            painter.setPen(QPen(QColor('#b9d1df' if enabled and self.isEnabled() else '#708494'),1.6))
+            painter.drawLine(QPointF(center.x()-4,center.y()-direction*2),QPointF(center.x(),center.y()+direction*2))
+            painter.drawLine(QPointF(center.x(),center.y()+direction*2),QPointF(center.x()+4,center.y()-direction*2))
+
+class SpinBox(_SpinArrows,QSpinBox):
+    pass
+
+class DoubleSpinBox(_SpinArrows,QDoubleSpinBox):
+    pass
+
 class Card(QFrame):
     def __init__(self, parent=None, padding=20):
         super().__init__(parent)
@@ -91,69 +135,56 @@ class Card(QFrame):
         self.box.setSpacing(12)
 
 class Hero(QWidget):
-    def __init__(self, name, concerns=False, parent=None):
+    """Quiet mission image; every displayed data-source fact comes from the app."""
+    def __init__(self, name, concerns=False, parent=None, source='No saved measurements',role=''):
         super().__init__(parent)
-        self.setFixedHeight(212)
+        self.setMinimumHeight(155)
         self.image = asset_pixmap('earth.jpg')
-        self.scaled_image = None
-        self.scaled_size = None
         box = QVBoxLayout(self)
-        box.setContentsMargins(29, 23, 29, 23)
-        box.setSpacing(7)
-        box.addWidget(label('ISS  /  EXPEDITION 84  /  DAY 143 · SAMPLE MISSION', 9, '#86c5df'))
-        box.addSpacing(4)
-        box.addWidget(label('Welcome aboard,', 25, '#f0f8ff'))
-        box.addWidget(label((name.split()[0] if name.split() else 'Crew Member') + '.', 25, '#f0f8ff'))
-        box.addWidget(label('Every great mission begins with taking care of yourself.', 11, '#9db4cc'))
-        box.addSpacing(4)
-        self.pill = label('●  MEDICAL REVIEW REQUIRED' if concerns else '●  PERSONALIZED ORBITAL SUPPORT', 9, '#e4bd86' if concerns else '#6bdcba')
-        self.pill.setStyleSheet(self.pill.styleSheet() + 'padding:6px 10px;border:1px solid #2b5a51;border-radius:12px;background:#102d2ba0;')
-        self.pill.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        box.setContentsMargins(25, 15, 25, 15)
+        box.setSpacing(5)
+        box.addWidget(label('Crew profile', 11, '#8cd2d6', True))
+        headline = label(name, 29, '#f0f8ff', True)
+        headline.setMaximumWidth(490)
+        headline.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        box.addWidget(headline)
+        box.addWidget(label(role,14,MUTED,wrap=True))
+        box.addWidget(label(source,13,TEXT,wrap=True))
+        box.addStretch()
+        self.pill = label('Medical review required' if concerns else 'Manual entry | No sensors connected', 13, '#e4b672' if concerns else '#9acbd0')
         box.addWidget(self.pill)
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
+        rect = QRectF(self.rect()).adjusted(.5,.5,-.5,-.5)
         path = QPainterPath()
-        path.addRoundedRect(rect, 12, 12)
+        path.addRoundedRect(rect, 20, 20)
         p.setClipPath(path)
-        p.fillPath(path, QColor('#0c2035'))
+        p.fillPath(path, QColor('#112235'))
         if not self.image.isNull():
-            if self.scaled_size != self.size():
-                self.scaled_image = self.image.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
-                self.scaled_size = self.size()
-            p.drawPixmap(0, (self.height() - self.scaled_image.height()) // 2, self.scaled_image)
-        grad = QLinearGradient(0, 0, self.width(), 0)
-        grad.setColorAt(0, QColor('#0e2034'))
-        grad.setColorAt(.35, QColor(14, 32, 52, 235))
-        grad.setColorAt(.75, QColor(14, 32, 52, 40))
-        grad.setColorAt(1, QColor(14, 32, 52, 10))
-        p.fillRect(self.rect(), grad)
-        p.setPen(QPen(QColor(150, 210, 240, 45), 1))
-        orbit = QRectF(self.width()-230, 16, 180, 180)
-        p.drawEllipse(orbit)
-        p.setPen(QPen(QColor(150, 210, 240, 60), 1, Qt.PenStyle.DashLine))
-        p.drawEllipse(orbit.adjusted(17, 17, -17, -17))
-        p.setBrush(QColor('#96e7ff'))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawEllipse(QPointF(self.width()-80, 40), 3.5, 3.5)
-        p.setPen(QColor('#bad4e6'))
-        p.setFont(QFont('Golos Text', 7))
-        p.drawText(QRectF(self.width()-220, self.height()-43, 195, 30), Qt.AlignmentFlag.AlignRight, '408 KM ABOVE EARTH\nLOW EARTH ORBIT')
+            width = max(1, int(self.width()*.66))
+            scaled = self.image.scaled(width,self.height(),Qt.AspectRatioMode.KeepAspectRatioByExpanding,Qt.TransformationMode.SmoothTransformation)
+            p.drawPixmap(self.width()-scaled.width(), (self.height()-scaled.height())//2, scaled)
+        grad = QLinearGradient(0,0,self.width(),0)
+        grad.setColorAt(0,QColor('#112235'))
+        grad.setColorAt(.42,QColor(17,34,53,255))
+        grad.setColorAt(.76,QColor(17,34,53,50))
+        grad.setColorAt(1,QColor(17,34,53,15))
+        p.fillRect(self.rect(),grad)
         p.setClipping(False)
-        p.setPen(QPen(QColor('#294052'), 1))
+        p.setPen(QPen(QColor('#344659'),1))
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(rect, 12, 12)
+        p.drawRoundedRect(rect,20,20)
 
 class Sparkline(QWidget):
-    def __init__(self, values, color=CYAN, parent=None):
+    def __init__(self, values, color=CYAN, parent=None,timestamps=None):
         super().__init__(parent)
-        self.samples = plot_samples(values, limit=80)
+        self.samples = plot_samples(values,timestamps,limit=80)
         self.values = [value for _, value in self.samples]
         self.color = color
-        self.setMinimumSize(55, 30)
-        self.setMaximumHeight(36)
+        self.setMinimumSize(55, 24)
+        self.setMaximumHeight(26)
 
     def paintEvent(self, event):
         if not self.values:
@@ -164,8 +195,9 @@ class Sparkline(QWidget):
         span = max(high-low, .1)
         pts = [QPointF(3+x*(self.width()-6), self.height()-6-(v-low)/span*(self.height()-13)) for x,v in self.samples]
         path = QPainterPath(pts[0])
-        for point in pts[1:]:
-            path.lineTo(point)
+        for i,point in enumerate(pts[1:],1):
+            if self.samples[i][0]-self.samples[i-1][0]>.5:path.moveTo(point)
+            else:path.lineTo(point)
         p.setPen(QPen(QColor(self.color), 1.5))
         p.drawPath(path)
         p.setBrush(QColor(self.color))
@@ -173,88 +205,112 @@ class Sparkline(QWidget):
 
 class MetricCard(Card):
     clicked = Signal()
-    def __init__(self, title, value, unit, baseline, icon_name, color, values, note, warning=False):
-        super().__init__(padding=17)
-        self.setMinimumHeight(153)
-        self.setMinimumWidth(160)
+    def __init__(self, title, value, unit, baseline, icon_name, color, values, note, warning=False, compact=False, selected=False,timestamps=None):
+        super().__init__(padding=16)
+        self.setObjectName('Metric')
+        self.setMinimumHeight(92 if compact else 156)
+        self.setMinimumWidth(136)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName(f'{title}, {value} {unit}, {note}. View trend')
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.box.setSpacing(9)
+        self.setProperty("selected",selected)
+        self.box.setSpacing(4)
         ic = QLabel()
-        ic.setPixmap(make_icon(icon_name, color, 21).pixmap(21,21))
-        status = label('●  '+note, 8, '#d8b47a' if warning else '#5ccba9')
-        self.box.addLayout(row(ic, None, status))
-        self.box.addWidget(label(title, 10, '#92a5bb'))
+        ic.setPixmap(make_icon(icon_name,color,19).pixmap(19,19))
+        self.box.addLayout(row(ic,label(title,15,color,True),None,spacing=7))
         values_row = QHBoxLayout()
-        values_row.setContentsMargins(0,0,0,0)
-        values_row.setSpacing(4)
-        values_row.addWidget(label(value, 29, '#edf6ff'))
-        values_row.addWidget(label(unit, 10, '#8fa4b9'), alignment=Qt.AlignmentFlag.AlignBottom)
+        values_row.setSpacing(5)
+        values_row.addWidget(label(value,26 if compact else 38,TEXT,True))
+        values_row.addWidget(label(unit,12,'#9caec1'),alignment=Qt.AlignmentFlag.AlignVCenter)
         values_row.addStretch()
-        spark = Sparkline(values, color)
-        spark.setFixedWidth(65)
-        values_row.addWidget(spark)
         self.box.addLayout(values_row)
-        self.box.addWidget(label(baseline, 8, '#71879e'))
+        if compact:
+            if selected:self.box.addWidget(label('Selected',12,color,True))
+        else:
+            if values:self.box.addWidget(Sparkline(values,color,timestamps=timestamps))
+            else:self.box.addWidget(label('No saved observations',12,MUTED))
+            self.box.addWidget(label(note,12,WARN if warning else MUTED,True,wrap=True))
+            self.box.addWidget(label(baseline,12,MUTED,wrap=True))
 
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
+    def mouseReleaseEvent(self,event):
+        if event.button()==Qt.MouseButton.LeftButton:
             self.clicked.emit()
         super().mouseReleaseEvent(event)
 
+    def keyPressEvent(self,event):
+        if event.key() in (Qt.Key.Key_Return,Qt.Key.Key_Enter,Qt.Key.Key_Space):
+            self.clicked.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
 class HealthChart(QWidget):
-    def __init__(self, values, labels, baseline=61, unit='bpm', demo=True, parent=None, timestamps=None):
+    def __init__(self, values, labels, baseline=61, unit='bpm', demo=True, parent=None, timestamps=None,color=CYAN,gap_fraction=.5):
         super().__init__(parent)
+        self.color=color
+        self.gap_fraction=gap_fraction
         self.values = values
         self.labels = labels
         self.baseline = baseline
         self.unit = unit
         self.demo = demo
         self.samples = plot_samples(values, timestamps, limit=600)
+        self.timestamps = list(timestamps or [])
+        self.selected = None
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setAccessibleName('Metric trend. Select an observed point with left or right arrow.')
         spread = max(max(values)-min(values), 4 if unit=='bpm' else .5) if values else 4
         self.low = min(min(values), baseline) - spread*.45 if values else baseline-spread
         self.high = max(max(values), baseline) + spread*.45 if values else baseline+spread
         self.setMinimumHeight(175)
-        self.setMinimumWidth(320)
+        self.setMinimumWidth(285)
         self.setSizePolicy(QSizePolicy.Policy.Expanding,QSizePolicy.Policy.Expanding)
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        left, top, right, bottom = 34, 16, self.width()-13, self.height()-30
+        left, top, right, bottom = 42, 17, self.width()-20, self.height()-32
+        if not self.samples:
+            p.setFont(QFont('Segoe UI',11))
+            p.setPen(QColor(MUTED))
+            p.drawText(QRectF(8,8,self.width()-16,self.height()-16),Qt.AlignmentFlag.AlignCenter|Qt.TextFlag.TextWordWrap,'No observations in this period')
+            return
         low, high = self.low, self.high
         y = lambda v: bottom-(v-low)/(high-low)*(bottom-top)
-        p.setFont(QFont('Golos Text', 7))
+        p.setFont(QFont('Segoe UI', 9))
         for i in range(4):
             yy = top+i*(bottom-top)/3
             p.setPen(QPen(QColor('#223348'),1,Qt.PenStyle.DotLine))
             p.drawLine(QPointF(left,yy),QPointF(right,yy))
-            p.setPen(QColor('#71859c'))
+            p.setPen(QColor('#9caec1'))
             val = high-i*(high-low)/3
-            p.drawText(QRectF(0, yy-6, 29, 14), Qt.AlignmentFlag.AlignRight, f'{val:.0f}' if self.unit in ('bpm','%') else f'{val:.1f}')
-        p.setPen(QPen(QColor('#496779'),1,Qt.PenStyle.DashLine))
-        p.drawLine(QPointF(left,y(self.baseline)),QPointF(right,y(self.baseline)))
+            p.drawText(QRectF(0, yy-8, 36, 16), Qt.AlignmentFlag.AlignRight, f'{val:.0f}' if self.unit == 'bpm' else f'{val:.1f}')
+        if self.samples:
+            p.setPen(QPen(QColor('#496779'),1,Qt.PenStyle.DashLine))
+            p.drawLine(QPointF(left,y(self.baseline)),QPointF(right,y(self.baseline)))
         if not self.samples:
             p.setPen(QColor('#829fb6'))
             p.drawText(QRectF(left,top,right-left,bottom-top),Qt.AlignmentFlag.AlignCenter,'No measurements for the selected period')
             return
         points = [QPointF(left+x*(right-left),y(value)) for x,value in self.samples]
-        path = QPainterPath(points[0])
-        for point in points[1:]:
-            path.lineTo(point)
-        if len(points)>1:
-            area = QPainterPath(path)
-            area.lineTo(points[-1].x(),bottom)
-            area.lineTo(points[0].x(),bottom)
-            area.closeSubpath()
-            gradient=QLinearGradient(0,top,0,bottom)
-            gradient.setColorAt(0,QColor(61,200,232,50))
-            gradient.setColorAt(1,QColor(61,200,232,0))
-            p.fillPath(area,QBrush(gradient))
-        p.setPen(QPen(QColor(CYAN),2))
+        path=QPainterPath(points[0])
+        for i,point in enumerate(points[1:],1):
+            if self.samples[i][0]-self.samples[i-1][0]>self.gap_fraction:path.moveTo(point)
+            else:path.lineTo(point)
+        p.setPen(QPen(QColor(self.color),2.3))
         p.drawPath(path)
-        p.setBrush(QColor('#91e9ff'))
-        p.drawEllipse(points[-1],3,3)
-        p.setPen(QColor('#698299'))
+        p.setBrush(QColor(self.color))
+        for i,point in enumerate(points):
+            if len(points)<=40 or i==len(points)-1:p.drawEllipse(point,2.4,2.4)
+        if self.selected is not None and 0 <= self.selected < len(points):
+            point=points[self.selected]
+            p.setPen(QPen(QColor('#7c9fa7'),1,Qt.PenStyle.DashLine))
+            p.drawLine(QPointF(point.x(),top),QPointF(point.x(),bottom))
+            p.setPen(QPen(QColor(self.color),2))
+            p.setBrush(QColor('#101a28'))
+            p.drawEllipse(point,5,5)
+        p.setPen(QColor('#9caec1'))
         labels = self.labels
         for i,tick in enumerate(labels):
             position,text = tick if isinstance(tick,tuple) else (i/max(1,len(labels)-1),tick)
@@ -262,3 +318,39 @@ class HealthChart(QWidget):
             alignment = Qt.AlignmentFlag.AlignCenter
             xx = max(35,min(xx,self.width()-40))
             p.drawText(QRectF(xx-38,bottom+10,76,15),alignment,str(text))
+
+    def point_text(self,index):
+        x,value=self.samples[index]
+        if self.timestamps:
+            # Recover the actual timestamp for this plotted observation, not an interpolated time.
+            estimate=self.timestamps[0] + x*(self.timestamps[-1]-self.timestamps[0])
+            i=bisect_left(self.timestamps,estimate)
+            candidates=self.timestamps[max(0,i-1):min(len(self.timestamps),i+1)]
+            stamp=min(candidates,key=lambda t:abs(t-estimate))
+            when=datetime.fromtimestamp(stamp).strftime('%d %b %Y, %H:%M')
+        else:
+            when=f'Point {index+1}'
+        return f'{"Sample" if self.demo else "Saved measurement"} | Manual entry | {when} | {value:g} {self.unit}'
+
+    def mouseMoveEvent(self,event):
+        if self.samples:
+            fraction=(event.position().x()-42)/max(1,self.width()-62)
+            self.selected=min(range(len(self.samples)),key=lambda i:abs(self.samples[i][0]-fraction))
+            QToolTip.showText(event.globalPosition().toPoint(),self.point_text(self.selected),self)
+            self.update()
+
+    def leaveEvent(self,event):
+        self.selected=None
+        QToolTip.hideText()
+        self.update()
+        super().leaveEvent(event)
+
+    def keyPressEvent(self,event):
+        if self.samples and event.key() in (Qt.Key.Key_Left,Qt.Key.Key_Right):
+            delta=-1 if event.key()==Qt.Key.Key_Left else 1
+            self.selected=max(0,min(len(self.samples)-1,(self.selected if self.selected is not None else -1)+delta))
+            QToolTip.showText(self.mapToGlobal(self.rect().center()),self.point_text(self.selected),self)
+            self.update()
+            event.accept()
+            return
+        super().keyPressEvent(event)

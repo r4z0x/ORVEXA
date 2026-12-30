@@ -1,5 +1,20 @@
 # ORVEXA 1.1.0 Changelog
 
+## Complete product redesign
+
+- Reorganized all eight native screens per the user-supplied aerospace health workstation brief, including compact rail, distinct analytical workspace, conversation and settings sections, reports and exercise timeline.
+- Empty measurement history no longer displays example readings or charts. Entry form clearly identifies defaults/previous values and requires deliberate confirmation before persistence. Errors retain entered values.
+- Charts use metric identity colors, time-aware positions and visible labeled references; no data is fabricated to fill gaps. Workout records have their own paginated report view.
+- Chat supports multiline draft text and accurate configuration/request states; live providers are not contacted before an actual saved measurement and user action. No new packages, clinical rules, schema changes, credentials or external assets.
+
+## Initial native interface redesign
+
+- Cohesive mission console design, readable typography, revised navigation, compact Earth banner and adaptive metric grid.
+- Clear sample and saved-measurement labels, latest saved timestamp, period record count and interactive observed chart points.
+- Keyboard shortcuts and accessible metric activation, sequential workout cards and real timer progress.
+- Refined AI, report and settings screens without changes to the health validation, data format or provider protocols.
+- Windows verification uses disposable test data and does not send actual health readings or API keys to a provider.
+
 ## Fixed
 
 - Updating the baseline heart rate no longer adds a fabricated measurement. The profile is saved in one transaction; existing measurements remain unchanged.
@@ -24,6 +39,8 @@
 - The decorative mission card is hidden in compact windows while navigation and fields remain accessible.
 
 ## Verification Notes
+
+The original GitHub snapshot passed all 44 tests on Windows / Python 3.11.9 / Qt 6.8.3 before transfer. See `docs/REPOSITORY_AUDIT.md` for the comparison and verification scope.
 
 The original 44 checks were run on Linux/Python 3.12/Qt 6.8.3, with GUI tests using Qt offscreen. Windows execution was not available in that environment. Live external model use without a key or installed Ollama was not tested; the network protocol and full workflow were checked with a local test server.
 

@@ -46,6 +46,7 @@ class DesktopTests(unittest.TestCase):
             dialog.fields['heart'].setValue(77)
             dialog.sleep_hours.setValue(7)
             dialog.sleep_minutes.setValue(45)
+            dialog.confirm_prefill.setChecked(True)
             dialog.confirm()
             return QDialog.DialogCode.Accepted
         with patch.object(MetricsDialog,'exec',fill_dialog):
@@ -57,6 +58,8 @@ class DesktopTests(unittest.TestCase):
 
     def test_async_analysis_reaches_gui_and_database(self):
         from tests.test_core import PLAN
+        self.window.current_id=self.window.repo.add_measurement(self.window.metrics)
+        self.window.measurements=self.window.repo.measurements()
         self.window.config=AIConfig(api_key='test')
         result=validate_ai_analysis(PLAN,model='test-model')
         with patch('orvexa.ai.AIClient.analyze',return_value=result):
@@ -67,7 +70,7 @@ class DesktopTests(unittest.TestCase):
                     break
         self.assertFalse(self.window.busy)
         self.assertEqual(self.window.analysis.model,'test-model')
-        self.assertEqual(self.window.repo.latest_analysis(None).plan[0].minutes,10)
+        self.assertEqual(self.window.repo.latest_analysis(self.window.current_id).plan[0].minutes,10)
 
     def test_timer_counts_actual_elapsed_time_and_finishes(self):
         dialog=WorkoutDialog(sample_plan(Metrics()),'sample',self.window)
@@ -154,6 +157,8 @@ class DesktopTests(unittest.TestCase):
             if len(calls)==1:
                 first_started.set();release_first.wait(2);return first
             return second
+        self.window.current_id=self.window.repo.add_measurement(self.window.metrics)
+        self.window.measurements=self.window.repo.measurements()
         self.window.config=AIConfig(api_key='test')
         try:
             with patch('orvexa.ai.AIClient.analyze',compute):
@@ -276,6 +281,7 @@ class DesktopTests(unittest.TestCase):
                 dialog.fields['heart'].setValue(70)
                 dialog.sleep_hours.setValue(7)
                 dialog.sleep_minutes.setValue(30)
+                dialog.confirm_prefill.setChecked(True)
                 dialog.confirm()
             QTimer.singleShot(0,enter_metrics)
             self.window.edit_metrics()

@@ -1,0 +1,15 @@
+# Python and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+# Private runtime data and configuration
+.env
+.env.*
+work/
+*.sqlite3*
+*.db
+*.db-*
+ORVEXA-*.json
+ORVEXA-*.csv
